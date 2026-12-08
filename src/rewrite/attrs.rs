@@ -9,6 +9,9 @@ pub(super) fn extract_cfg(attrs: &[Attribute]) -> Vec<String> {
         .filter_map(|a| {
             if a.path().is_ident("cfg") {
                 a.meta.require_list().ok().map(|l| l.tokens.to_string())
+            } else if matches!(&a.meta, Meta::Path(path) if path.is_ident("test")) {
+                // rustc excludes #[test] functions from non-test builds.
+                Some("test".into())
             } else if a.path().is_ident("cfg_attr") {
                 cfg_attr_predicate(a)
             } else {

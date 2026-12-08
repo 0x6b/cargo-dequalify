@@ -1309,6 +1309,35 @@ fn always() {
 }
 
 #[test]
+fn test_imports_from_test_functions_respect_the_test_configuration() {
+    let input = r#"
+pub fn production() -> std::path::PathBuf {
+    std::path::PathBuf::new()
+}
+
+#[test]
+fn unit_test() {
+    std::thread::yield_now();
+    let empty = std::path::PathBuf::new();
+    assert_eq!(production(), empty);
+}
+
+#[test]
+#[cfg(unix)]
+fn unix_test() {
+    std::thread::sleep(std::time::Duration::ZERO);
+}
+"#;
+    let output = process_source(input, &[]);
+    assert!(output.contains("#[cfg(test)]\nuse std::thread::yield_now;"), "got:\n{output}");
+    assert!(output.contains("#[cfg(all(test, unix))]\nuse std::thread::sleep;"), "got:\n{output}");
+    assert!(output.contains("\nuse std::path::PathBuf;"), "got:\n{output}");
+    assert!(!output.contains("#[cfg(test)]\nuse std::path::PathBuf;"), "got:\n{output}");
+    assert!(output.contains("    yield_now();"), "got:\n{output}");
+    assert!(output.contains("    sleep(Duration::ZERO);"), "got:\n{output}");
+}
+
+#[test]
 fn test_cfg_mod_import() {
     // Imports inside a cfg-gated module inherit the module's predicate, so
     // repeating it on each import is redundant.
