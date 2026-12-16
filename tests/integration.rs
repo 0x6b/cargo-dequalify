@@ -2080,6 +2080,19 @@ fn foo(loc: Location) {
 }
 
 #[test]
+fn test_glob_import_used_as_expression_path_root() {
+    // The parent imports std::cell::Cell, used only through Cell::new.
+    let input = r#"
+use super::*;
+pub fn paint(_: crate::layout::Cell) { let _ = Cell::new(0); }
+"#;
+    let output = process_source(input, &[]);
+    assert!(!output.contains("use crate::layout::Cell;"), "got:\n{output}");
+    assert!(output.contains("paint(_: layout::Cell)"), "got:\n{output}");
+    assert!(output.contains("Cell::new(0)"), "got:\n{output}");
+}
+
+#[test]
 fn test_glob_import_no_conflict() {
     // When a glob import exists but the name being imported doesn't conflict
     // with any unqualified name in the file, it should import normally.

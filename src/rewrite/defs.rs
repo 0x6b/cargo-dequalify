@@ -2,11 +2,11 @@ use std::collections::BTreeSet;
 
 use syn::{
     File, ForeignItem, ImplItem, Item, ItemConst, ItemEnum, ItemImpl, ItemMod, ItemStatic,
-    ItemStruct, ItemTrait, ItemType, ItemUnion, Path as SynPath, TypePath,
-    visit::{Visit, visit_path, visit_type_path},
+    ItemStruct, ItemTrait, ItemType, ItemUnion, Path as SynPath,
+    visit::{Visit, visit_path},
 };
 
-use super::consts::{PRELUDE, PRIMITIVES};
+use super::consts::PRELUDE;
 
 /// Names defined directly inside a sequence of items (e.g. the contents of
 /// a file or a `mod { ... }`). Includes inherent-impl method names so they
@@ -52,17 +52,14 @@ fn item_def_idents(item: &Item) -> Vec<String> {
 pub(super) fn collect_unqualified_names(ast: &File) -> BTreeSet<String> {
     struct V(BTreeSet<String>);
     impl<'a> Visit<'a> for V {
-        fn visit_type_path(&mut self, n: &'a TypePath) {
-            if n.qself.is_none() && n.path.segments.len() == 1 {
-                let id = n.path.segments[0].ident.to_string();
-                if id != "Self"
-                    && !PRIMITIVES.contains(&id.as_str())
-                    && !(id.len() == 1 && id.chars().next().unwrap().is_uppercase())
-                {
-                    self.0.insert(id);
-                }
+        fn visit_path(&mut self, n: &'a SynPath) {
+            // A glob can supply the root of a longer path, e.g. `Cell` in `Cell::new`.
+            if n.leading_colon.is_none()
+                && let Some(root) = n.segments.first()
+            {
+                self.0.insert(root.ident.to_string());
             }
-            visit_type_path(self, n);
+            visit_path(self, n);
         }
     }
     let mut v = V(BTreeSet::new());
