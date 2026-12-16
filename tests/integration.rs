@@ -1322,6 +1322,11 @@ fn unit_test() {
     assert_eq!(production(), empty);
 }
 
+#[core::prelude::v1::test]
+fn qualified_test() {
+    let _ = std::cell::Cell::new(0);
+}
+
 #[test]
 #[cfg(unix)]
 fn unix_test() {
@@ -1329,6 +1334,7 @@ fn unix_test() {
 }
 "#;
     let output = process_source(input, &[]);
+    assert!(output.contains("#[cfg(test)]\nuse std::cell::Cell;"), "got:\n{output}");
     assert!(output.contains("#[cfg(test)]\nuse std::thread::yield_now;"), "got:\n{output}");
     assert!(output.contains("#[cfg(all(test, unix))]\nuse std::thread::sleep;"), "got:\n{output}");
     assert!(output.contains("\nuse std::path::PathBuf;"), "got:\n{output}");
