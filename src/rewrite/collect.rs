@@ -699,6 +699,8 @@ fn collect_pat(pat: &Pat, out: &mut BTreeSet<String>) {
         Pat::TupleStruct(t) => t.elems.iter().for_each(|p| collect_pat(p, out)),
         Pat::Slice(s) => s.elems.iter().for_each(|p| collect_pat(p, out)),
         Pat::Reference(r) => collect_pat(&r.pat, out),
+        Pat::Type(t) => collect_pat(&t.pat, out),
+        Pat::Paren(p) => collect_pat(&p.pat, out),
         Pat::Or(o) => o.cases.iter().for_each(|p| collect_pat(p, out)),
         _ => {}
     }

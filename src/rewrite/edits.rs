@@ -65,6 +65,10 @@ pub(super) fn build_edits(c: &Collector, ast: &File, src: &str) -> Vec<Edit> {
                 } else {
                     format!("{}::{}", s.repl(), o.suffix)
                 };
+                // A module import can be shadowed at just this occurrence.
+                if o.locals.contains(&text) {
+                    return;
+                }
                 // Skip no-op rewrites: when the replacement equals the original
                 // source, the short name is already in scope at the call site
                 // (e.g. via a function-local `use` that `resolve` cannot see),

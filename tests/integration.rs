@@ -964,6 +964,26 @@ fn a() {
 }
 
 #[test]
+fn test_existing_import_shadowed_only_after_local_binding() {
+    let input = r#"
+mod rune { pub fn text(_: String) {} }
+use rune::text;
+fn main() {
+    text(String::new());
+    {
+        let text = String::from("test");
+        rune::text(text);
+    }
+    rune::text(String::new());
+    let (text): String = String::new();
+    rune::text(text);
+}
+"#;
+    let output = process_source(input, &[]);
+    assert_eq!(output, input.replace("rune::text(String::new())", "text(String::new())"));
+}
+
+#[test]
 fn test_local_use_does_not_leak_to_sibling_fn() {
     // A `use` inside one function must not influence path expansion in a
     // sibling function that does not import the same alias.
