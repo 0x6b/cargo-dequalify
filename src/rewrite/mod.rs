@@ -53,7 +53,7 @@ pub(crate) fn plan_file(path: &Path, options: &Options) -> Result<RewritePlan> {
     let lines = Lines::new(&src);
     let ignore: BTreeSet<_> = options.ignore_roots.iter().cloned().collect();
 
-    let c = collect_occurrences(&ast, &lines, &ignore);
+    let c = collect_occurrences(&ast, &lines, &ignore, path);
     if c.occs.is_empty() {
         return Ok(RewritePlan::Unchanged);
     }

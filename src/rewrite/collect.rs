@@ -1,4 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::read_to_string,
+    path::{Path, PathBuf},
+};
 
 use syn::{
     Arm, Attribute, BareFnArg, BareVariadic, Block, Expr, ExprClosure, ExprForLoop, ExprIf,
@@ -6,7 +10,9 @@ use syn::{
     ForeignItem, GenericParam, ImplItem, ImplItemFn, Item, ItemFn, ItemImpl, ItemMod, ItemUse,
     Local, Macro, Pat, PatStruct, PatTupleStruct, Path as SynPath, QSelf, Signature, Token,
     TraitBound, TraitItem, TraitItemFn, TypePath, Variadic, Variant,
+    ext::IdentExt,
     parse::Parser,
+    parse_file,
     punctuated::Punctuated,
     spanned::Spanned,
     visit::{self, Visit},
@@ -15,7 +21,7 @@ use syn::{
 use super::{
     attrs::extract_cfg,
     consts::{DEFAULT_INDENT_WIDTH, FMT_MACROS, PRIMITIVES},
-    defs::collect_defs,
+    defs::{collect_defs, collect_unqualified_names},
     source::Lines,
     use_tree::{
         collect_idents, collect_mappings, has_glob_import, has_super_glob, is_internal, path_str,
@@ -45,9 +51,8 @@ pub(super) struct ScopeInfo {
     pub(super) has_glob: bool,
     pub(super) mappings: BTreeMap<String, String>,
     pub(super) defs: BTreeSet<String>,
-    /// Names mentioned inside macro bodies whose grammar we do not understand.
-    /// New imports must not capture these names.
-    pub(super) opaque_names: BTreeSet<String>,
+    /// Names in opaque macros or external glob consumers that new imports must not capture.
+    pub(super) protected_names: BTreeSet<String>,
 }
 
 #[derive(Clone)]
@@ -62,6 +67,7 @@ pub(super) struct Collector<'a> {
     scope: Vec<usize>,
     pub(super) scopes: Vec<ScopeInfo>,
     lines: &'a Lines<'a>,
+    module_dir: PathBuf,
     bindings: BTreeMap<String, Binding>,
     conditional_names: BTreeSet<String>,
     next_binding_id: usize,
@@ -82,13 +88,18 @@ fn path_byte_span(path: &SynPath, lines: &Lines<'_>) -> Option<(usize, usize)> {
 }
 
 impl<'a> Collector<'a> {
-    pub(super) fn new(ignore: &'a BTreeSet<String>, lines: &'a Lines<'a>) -> Self {
+    fn new(ignore: &'a BTreeSet<String>, lines: &'a Lines<'a>, path: &Path) -> Self {
+        let module_dir = match path.file_name().and_then(|name| name.to_str()) {
+            Some("lib.rs" | "main.rs" | "mod.rs") => path.parent().unwrap().to_owned(),
+            _ => path.with_extension(""),
+        };
         Self {
             occs: Vec::new(),
             ignore,
             scope: vec![0],
             scopes: Vec::new(),
             lines,
+            module_dir,
             bindings: BTreeMap::new(),
             conditional_names: BTreeSet::new(),
             next_binding_id: 0,
@@ -97,6 +108,16 @@ impl<'a> Collector<'a> {
             cfg: BTreeSet::new(),
             fn_locals: Vec::new(),
             block_imports: BTreeSet::new(),
+        }
+    }
+
+    fn protect_names(&mut self, names: BTreeSet<String>) {
+        let scope = self.cur_scope();
+        for name in names {
+            if let Some(binding) = self.bindings.get(&name) {
+                self.protected_bindings.insert(binding.id);
+            }
+            self.scopes[scope].protected_names.insert(name);
         }
     }
 
@@ -517,7 +538,22 @@ impl Visit<'_> for Collector<'_> {
     }
 
     fn visit_item_mod(&mut self, n: &ItemMod) {
+        let name = n.ident.unraw().to_string();
         let Some((brace, items)) = &n.content else {
+            // A separately planned child can inherit a new import, or lose an existing
+            // one when clippy --fix --lib removes it without seeing #[cfg(test)].
+            let file = self.module_dir.join(format!("{name}.rs"));
+            let nested = self.module_dir.join(&name).join("mod.rs");
+            if let Ok(src) = read_to_string(file).or_else(|_| read_to_string(nested))
+                && src.contains("super")
+                && let Ok(child) = parse_file(&src)
+                && child
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, Item::Use(u) if has_super_glob(&u.tree)))
+            {
+                self.protect_names(collect_unqualified_names(&child));
+            }
             visit::visit_item_mod(self, n);
             return;
         };
@@ -548,9 +584,11 @@ impl Visit<'_> for Collector<'_> {
             has_glob: acc.has_glob,
             mappings: self.target_mappings(),
             defs,
-            opaque_names: BTreeSet::new(),
+            protected_names: BTreeSet::new(),
         });
+        self.module_dir.push(name);
         visit::visit_item_mod(self, n);
+        self.module_dir.pop();
         self.scope.pop();
         self.bindings = saved_bindings;
         self.conditional_names = saved_conditional_names;
@@ -566,17 +604,7 @@ impl Visit<'_> for Collector<'_> {
                 .is_some_and(|s| FMT_MACROS.contains(&s.ident.to_string().as_str()));
         let parsed = is_fmt && self.visit_fmt_args(n);
         if !parsed {
-            let names = collect_token_names(n.tokens.clone());
-            let scope = self.cur_scope();
-            if let Some(info) = self.scopes.get_mut(scope) {
-                info.opaque_names.extend(names.iter().cloned());
-            }
-            names
-                .iter()
-                .filter_map(|name| self.bindings.get(name))
-                .for_each(|binding| {
-                    self.protected_bindings.insert(binding.id);
-                });
+            self.protect_names(collect_token_names(n.tokens.clone()));
         }
         visit::visit_macro(self, n);
     }
@@ -768,8 +796,9 @@ pub(super) fn collect_occurrences<'a>(
     ast: &File,
     lines: &'a Lines<'a>,
     ignore: &'a BTreeSet<String>,
+    path: &Path,
 ) -> Collector<'a> {
-    let mut c = Collector::new(ignore, lines);
+    let mut c = Collector::new(ignore, lines, path);
     let (mut root, conditional_names) = file_scope(ast, lines);
     c.install_scope_mappings(root.mappings.clone(), BTreeMap::new());
     c.conditional_names = conditional_names;
@@ -816,7 +845,7 @@ fn file_scope(ast: &File, lines: &Lines<'_>) -> (ScopeInfo, BTreeSet<String>) {
             has_glob: acc.has_glob,
             mappings: acc.mappings,
             defs: collect_defs(&ast.items),
-            opaque_names: BTreeSet::new(),
+            protected_names: BTreeSet::new(),
         },
         acc.conditional_names,
     )

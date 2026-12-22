@@ -38,7 +38,7 @@ pub(super) fn build_edits(c: &Collector, ast: &File, src: &str) -> Vec<Edit> {
         let mut existing = info.imports.clone();
         existing.extend(prelude.iter().cloned());
         existing.extend(info.defs.iter().cloned());
-        existing.extend(info.opaque_names.iter().cloned());
+        existing.extend(info.protected_names.iter().cloned());
         // Fall back to a parent import only when every use of the short name
         // is shadowed. Mixed cases are checked at each call site below.
         let mut shadowed = BTreeSet::new();

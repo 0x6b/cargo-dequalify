@@ -15,6 +15,53 @@ fn process_source(src: &str, ignore_roots: &[String]) -> String {
     read_to_string(&path).unwrap()
 }
 
+fn rewrite_with_test_module(parent: &str, child: &str) -> (String, String) {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"example\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    let lib = src.join("lib.rs");
+    let tests = src.join("tests.rs");
+    std::fs::write(&lib, format!("{parent}\n#[cfg(test)] mod tests;\n")).unwrap();
+    std::fs::write(&tests, format!("use super::*;\n{child}\n")).unwrap();
+    let outcome = process_path(dir.path(), &Options::default()).unwrap();
+    for (_, result) in outcome.results {
+        result.unwrap();
+    }
+    // The child may now reference the parent's binding only in a generated `use`.
+    let again = process_path(dir.path(), &Options { dry_run: true, ..Options::default() }).unwrap();
+    for (_, result) in again.results {
+        assert!(matches!(result, Ok(Change::None)), "{result:?}");
+    }
+    (read_to_string(lib).unwrap(), read_to_string(tests).unwrap())
+}
+
+#[test]
+fn external_super_glob_preserves_child_prelude_result() {
+    let (parent, child) = rewrite_with_test_module(
+        "use std::io;\npub fn read() -> io::Result<()> { Ok(()) }",
+        "#[test] fn test() -> Result<(), Box<dyn std::error::Error>> { Ok(read()?) }",
+    );
+    assert!(!parent.contains("use std::io::Result;"), "{parent}");
+    assert!(parent.contains("-> io::Result<()>"), "{parent}");
+    assert!(child.contains("use std::error::Error;"), "{child}");
+}
+
+#[test]
+fn external_super_glob_keeps_parent_import_used_in_lib_build() {
+    let (parent, child) = rewrite_with_test_module(
+        "use std::fs;\npub fn read() { let _ = fs::read_dir(\".\"); }",
+        "#[test] fn test() { let _ = fs::create_dir_all(\".\"); }",
+    );
+    // Clippy --fix --lib cannot see the test module when removing unused imports.
+    assert!(parent.contains("fs::read_dir(\".\")"), "{parent}");
+    assert!(child.contains("let _ = create_dir_all(\".\")"), "{child}");
+}
+
 #[test]
 fn test_batch_write_is_aborted_when_any_file_fails_planning() {
     let dir = tempdir().unwrap();

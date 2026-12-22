@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use syn::{
     File, ForeignItem, ImplItem, Item, ItemConst, ItemEnum, ItemImpl, ItemMod, ItemStatic,
-    ItemStruct, ItemTrait, ItemType, ItemUnion, Path as SynPath,
-    visit::{Visit, visit_path},
+    ItemStruct, ItemTrait, ItemType, ItemUnion, Path as SynPath, UseTree,
+    visit::{Visit, visit_path, visit_use_tree},
 };
 
 use super::consts::PRELUDE;
@@ -52,6 +52,17 @@ fn item_def_idents(item: &Item) -> Vec<String> {
 pub(super) fn collect_unqualified_names(ast: &File) -> BTreeSet<String> {
     struct V(BTreeSet<String>);
     impl<'a> Visit<'a> for V {
+        fn visit_use_tree(&mut self, tree: &'a UseTree) {
+            // A previous rewrite may have moved `fs` from a call into `use fs::read;`.
+            match tree {
+                UseTree::Path(p) => {
+                    self.0.insert(p.ident.to_string());
+                }
+                UseTree::Group(_) => visit_use_tree(self, tree),
+                _ => {}
+            }
+        }
+
         fn visit_path(&mut self, n: &'a SynPath) {
             // A glob can supply the root of a longer path, e.g. `Cell` in `Cell::new`.
             if n.leading_colon.is_none()
