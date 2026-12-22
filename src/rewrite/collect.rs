@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use syn::{
-    Arm, Attribute, BareFnArg, BareVariadic, Block, Expr, ExprClosure, ExprPath, ExprStruct, Field,
-    FieldPat, FieldValue, File, FnArg, ForeignItem, GenericParam, ImplItem, ImplItemFn, Item,
-    ItemFn, ItemImpl, ItemMod, ItemUse, Local, Macro, Pat, PatStruct, PatTupleStruct,
-    Path as SynPath, QSelf, Signature, Token, TraitBound, TraitItem, TraitItemFn, TypePath,
-    Variadic, Variant,
+    Arm, Attribute, BareFnArg, BareVariadic, Block, Expr, ExprClosure, ExprForLoop, ExprIf,
+    ExprLet, ExprPath, ExprStruct, ExprWhile, Field, FieldPat, FieldValue, File, FnArg,
+    ForeignItem, GenericParam, ImplItem, ImplItemFn, Item, ItemFn, ItemImpl, ItemMod, ItemUse,
+    Local, Macro, Pat, PatStruct, PatTupleStruct, Path as SynPath, QSelf, Signature, Token,
+    TraitBound, TraitItem, TraitItemFn, TypePath, Variadic, Variant,
     parse::Parser,
     punctuated::Punctuated,
     spanned::Spanned,
@@ -68,7 +68,7 @@ pub(super) struct Collector<'a> {
     pub(super) protected_bindings: BTreeSet<usize>,
     internal: BTreeSet<String>,
     cfg: BTreeSet<String>,
-    /// Stack of locals introduced by the enclosing function/closure frames.
+    /// Stack of local bindings visible in the enclosing lexical scopes.
     fn_locals: Vec<BTreeSet<String>>,
     block_imports: BTreeSet<String>,
 }
@@ -148,10 +148,16 @@ impl<'a> Collector<'a> {
         *self.scope.last().expect("root scope is always present")
     }
 
-    fn add_local(&mut self, name: String) {
+    fn bind_pat(&mut self, pat: &Pat) {
         if let Some(top) = self.fn_locals.last_mut() {
-            top.insert(name);
+            collect_pat(pat, top);
         }
+    }
+
+    fn with_locals(&mut self, f: impl FnOnce(&mut Self)) {
+        self.fn_locals.push(BTreeSet::new());
+        f(self);
+        self.fn_locals.pop();
     }
 
     fn cur_locals(&self) -> BTreeSet<String> {
@@ -351,7 +357,45 @@ impl Visit<'_> for Collector<'_> {
     }
 
     fn visit_arm(&mut self, n: &Arm) {
-        self.with_cfg(&n.attrs, |s| visit::visit_arm(s, n));
+        self.with_cfg(&n.attrs, |s| {
+            s.visit_pat(&n.pat);
+            s.with_locals(|s| {
+                s.bind_pat(&n.pat);
+                if let Some((_, guard)) = &n.guard {
+                    s.visit_expr(guard);
+                }
+                s.visit_expr(&n.body);
+            });
+        });
+    }
+
+    fn visit_expr_for_loop(&mut self, n: &ExprForLoop) {
+        self.visit_pat(&n.pat);
+        self.visit_expr(&n.expr);
+        self.with_locals(|s| {
+            s.bind_pat(&n.pat);
+            s.visit_block(&n.body);
+        });
+    }
+
+    fn visit_expr_let(&mut self, n: &ExprLet) {
+        // Later operands in a let chain see the binding, but its initializer does not.
+        visit::visit_expr_let(self, n);
+        self.bind_pat(&n.pat);
+    }
+
+    fn visit_expr_if(&mut self, n: &ExprIf) {
+        self.with_locals(|s| {
+            s.visit_expr(&n.cond);
+            s.visit_block(&n.then_branch);
+        });
+        if let Some((_, branch)) = &n.else_branch {
+            self.visit_expr(branch);
+        }
+    }
+
+    fn visit_expr_while(&mut self, n: &ExprWhile) {
+        self.with_locals(|s| visit::visit_expr_while(s, n));
     }
 
     fn visit_field(&mut self, n: &Field) {
@@ -448,10 +492,8 @@ impl Visit<'_> for Collector<'_> {
                     s.visit_expr(e);
                 }
             }
-            let mut locals = BTreeSet::new();
-            collect_pat(&n.pat, &mut locals);
-            locals.into_iter().for_each(|name| s.add_local(name));
             s.visit_pat(&n.pat);
+            s.bind_pat(&n.pat);
         });
     }
 
@@ -706,6 +748,9 @@ fn collect_pat(pat: &Pat, out: &mut BTreeSet<String>) {
     match pat {
         Pat::Ident(p) => {
             out.insert(p.ident.to_string());
+            if let Some((_, subpat)) = &p.subpat {
+                collect_pat(subpat, out);
+            }
         }
         Pat::Tuple(t) => t.elems.iter().for_each(|p| collect_pat(p, out)),
         Pat::Struct(s) => s.fields.iter().for_each(|f| collect_pat(&f.pat, out)),

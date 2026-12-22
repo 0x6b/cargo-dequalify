@@ -39,10 +39,19 @@ pub(super) fn build_edits(c: &Collector, ast: &File, src: &str) -> Vec<Edit> {
         existing.extend(prelude.iter().cloned());
         existing.extend(info.defs.iter().cloned());
         existing.extend(info.opaque_names.iter().cloned());
-        // Pessimistically include every local visible at any occurrence in this
-        // scope: a single import line serves all occurrences, so the chosen
-        // short name must avoid collision in any of them.
-        existing.extend(occs.iter().flat_map(|o| o.locals.iter().cloned()));
+        // Fall back to a parent import only when every use of the short name
+        // is shadowed. Mixed cases are checked at each call site below.
+        let mut shadowed = BTreeSet::new();
+        let mut visible = BTreeSet::new();
+        for o in &eligible {
+            let name = o.path.rsplit("::").next().unwrap();
+            if o.locals.contains(name) {
+                shadowed.insert(name);
+            } else {
+                visible.insert(name);
+            }
+        }
+        existing.extend(shadowed.difference(&visible).map(|name| name.to_string()));
         if info.has_glob {
             existing.extend(unqualified.iter().cloned());
         }

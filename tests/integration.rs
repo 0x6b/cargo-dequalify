@@ -984,6 +984,53 @@ fn main() {
 }
 
 #[test]
+fn test_for_binding_shadows_function_only_in_loop_body() {
+    let input = r#"
+use std::env;
+fn main() {
+    for (key, var) in [("user.name", "JJ_USER"), ("user.email", "JJ_EMAIL")] {
+        if let Ok(value) = env::var(var) { println!("{key}: {value}"); }
+    }
+}
+"#;
+    assert_eq!(process_source(input, &[]), input);
+
+    let mixed = r#"
+use std::env;
+fn main() {
+    for var in [env::var("KEY").unwrap_or_default()] {
+        let _ = env::var(var);
+    }
+    let _ = env::var("OTHER");
+}
+"#;
+    let output = process_source(mixed, &[]);
+    assert!(output.contains("use std::env::var;"), "{output}");
+    assert!(output.contains("for var in [var(\"KEY\").unwrap_or_default()]"), "{output}");
+    assert!(output.contains("env::var(var)"), "{output}");
+    assert!(output.contains("let _ = var(\"OTHER\");"), "{output}");
+    assert_eq!(process_source(&output, &[]), output);
+}
+
+#[test]
+fn test_condition_and_arm_bindings_shadow_only_after_matching() {
+    let input = r#"
+use std::env::var;
+fn check() {
+    if let Ok(var) = std::env::var("A") && std::env::var(&var).is_ok() {
+        let _ = std::env::var(var);
+    } else { let _ = std::env::var("B"); }
+    while let Ok(var) = std::env::var("C") { let _ = std::env::var(var); }
+    match var("D") {
+        Ok(var) if std::env::var(&var).is_ok() => { let _ = std::env::var(var); }
+        _ => { let _ = std::env::var("E"); }
+    }
+}
+"#;
+    assert_eq!(process_source(input, &[]), input.replace("std::env::var(\"", "var(\""));
+}
+
+#[test]
 fn test_local_use_shadows_struct_variant_only_in_its_block() {
     let input = r#"
 mod model {
