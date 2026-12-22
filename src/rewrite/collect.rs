@@ -35,6 +35,7 @@ pub(super) struct Occurrence {
     /// function/closure frames). A short-name import for this occurrence must
     /// not collide with any of these names.
     pub(super) locals: BTreeSet<String>,
+    pub(super) block_imports: BTreeSet<String>,
 }
 
 pub(super) struct ScopeInfo {
@@ -69,6 +70,7 @@ pub(super) struct Collector<'a> {
     cfg: BTreeSet<String>,
     /// Stack of locals introduced by the enclosing function/closure frames.
     fn_locals: Vec<BTreeSet<String>>,
+    block_imports: BTreeSet<String>,
 }
 
 fn path_byte_span(path: &SynPath, lines: &Lines<'_>) -> Option<(usize, usize)> {
@@ -94,6 +96,7 @@ impl<'a> Collector<'a> {
             internal: BTreeSet::new(),
             cfg: BTreeSet::new(),
             fn_locals: Vec::new(),
+            block_imports: BTreeSet::new(),
         }
     }
 
@@ -276,6 +279,7 @@ impl<'a> Collector<'a> {
                     suffix,
                     binding,
                     locals: self.cur_locals(),
+                    block_imports: self.block_imports.clone(),
                 });
                 return;
             }
@@ -291,6 +295,7 @@ impl<'a> Collector<'a> {
             suffix: String::new(),
             binding,
             locals: self.cur_locals(),
+            block_imports: self.block_imports.clone(),
         });
     }
 
@@ -374,7 +379,15 @@ impl Visit<'_> for Collector<'_> {
         let saved_conditional_names = self.conditional_names.clone();
         let saved_internal = self.internal.clone();
         let saved_locals = self.fn_locals.last().cloned();
+        // A `use` is visible throughout its block, even before the declaration.
+        let saved_imports = self.block_imports.clone();
+        for stmt in &n.stmts {
+            if let syn::Stmt::Item(Item::Use(item)) = stmt {
+                collect_idents(&item.tree, &mut self.block_imports);
+            }
+        }
         visit::visit_block(self, n);
+        self.block_imports = saved_imports;
         self.bindings = saved_bindings;
         self.conditional_names = saved_conditional_names;
         self.internal = saved_internal;

@@ -19,7 +19,7 @@ impl Strategy {
         }
     }
 
-    fn ident(&self) -> &str {
+    pub(super) fn ident(&self) -> &str {
         &self.segs[self.len - 1]
     }
 

@@ -66,7 +66,7 @@ pub(super) fn build_edits(c: &Collector, ast: &File, src: &str) -> Vec<Edit> {
                     format!("{}::{}", s.repl(), o.suffix)
                 };
                 // A module import can be shadowed at just this occurrence.
-                if o.locals.contains(&text) {
+                if o.locals.contains(&text) || o.block_imports.contains(s.ident()) {
                     return;
                 }
                 // Skip no-op rewrites: when the replacement equals the original

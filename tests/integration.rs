@@ -984,6 +984,33 @@ fn main() {
 }
 
 #[test]
+fn test_local_use_shadows_struct_variant_only_in_its_block() {
+    let input = r#"
+mod model {
+    pub enum Operation { Create { path: String } }
+    pub enum Kind { Create }
+}
+use model::Operation;
+pub fn build(kind: model::Kind, path: String) -> Operation {
+    use model::Kind::Create;
+    match kind {
+        Create => Operation::Create { path },
+    }
+}
+"#;
+    let output = process_source(input, &[]);
+    assert!(output.contains("Create => Operation::Create { path }"), "{output}");
+    assert!(!output.contains("use model::Operation::Create;"), "{output}");
+    assert!(output.contains("fn build(kind: Kind,"), "{output}");
+
+    let sibling = "pub fn other(path: String) -> Operation { Operation::Create { path } }";
+    let output = process_source(&format!("{input}{sibling}\n"), &[]);
+    assert!(output.contains("Create => Operation::Create { path }"), "{output}");
+    assert!(output.contains("use model::Operation::Create;"), "{output}");
+    assert!(output.contains("-> Operation { Create { path } }"), "{output}");
+}
+
+#[test]
 fn test_local_use_does_not_leak_to_sibling_fn() {
     // A `use` inside one function must not influence path expansion in a
     // sibling function that does not import the same alias.
