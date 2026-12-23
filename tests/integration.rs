@@ -1549,6 +1549,53 @@ mod platform {
 }
 
 #[test]
+fn conditional_rename_keeps_fs_used_on_other_targets() {
+    let input = r#"
+use std::fs::{self, File};
+pub fn open() -> std::io::Result<File> {
+    fs::create_dir_all(".")?;
+    File::open("test")
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn rename(from: &str, to: &str) -> std::io::Result<()> {
+    fs::rename(from, to)
+}
+"#;
+    let output = process_source(input, &[]);
+    // Linux Clippy would otherwise remove `self` and break the Windows build.
+    assert!(output.contains("fs::create_dir_all(\".\")?"), "{output}");
+    assert!(output.contains("fs::rename(from, to)"), "{output}");
+    assert!(output.contains("use std::io::Result;"), "{output}");
+    assert_eq!(process_source(&output, &[]), output);
+}
+
+#[test]
+fn conditional_fallback_does_not_introduce_a_dependency_on_fs() {
+    let input = r#"
+use std::fs;
+fn common() { let _ = fs::read_dir("."); }
+#[cfg(windows)]
+fn rename() { let _ = std::fs::rename("a", "b"); }
+"#;
+    let output = process_source(input, &[]);
+    assert!(output.contains("let _ = std::fs::rename("), "{output}");
+    assert!(output.contains("use std::fs::read_dir;"), "{output}");
+}
+
+#[test]
+fn fully_rewritable_conditional_uses_can_drop_the_module_import() {
+    let input = r#"
+use std::fs;
+fn common() { let _ = fs::read_dir("."); }
+#[cfg(windows)]
+fn backup() { let _ = fs::rename("a", "b"); }
+"#;
+    let output = process_source(input, &[]);
+    assert!(output.contains("use std::fs::read_dir;"), "{output}");
+    assert!(output.contains("#[cfg(windows)]\nuse std::fs::rename;"), "{output}");
+}
+
+#[test]
 fn test_same_import_different_cfg() {
     // One import requirement is the union of all conditions that need it.
     let input = r#"

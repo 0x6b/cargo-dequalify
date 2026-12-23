@@ -36,6 +36,10 @@ impl Strategy {
         self.len == 1
     }
 
+    pub(super) fn uses_existing_prefix(&self) -> bool {
+        self.exists && self.len < self.segs.len()
+    }
+
     pub(super) fn use_stmt(&self) -> Option<String> {
         (!self.exists).then(|| format!("use {};", self.segs[..self.len].join("::")))
     }

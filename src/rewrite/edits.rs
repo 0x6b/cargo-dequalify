@@ -64,32 +64,45 @@ pub(super) fn build_edits(c: &Collector, ast: &File, src: &str) -> Vec<Edit> {
             .collect();
         let strats = resolve(&scope_paths, &existing, &info.mappings);
 
-        let mut requirements: BTreeMap<String, BTreeSet<Vec<String>>> = BTreeMap::new();
-        eligible
-            .iter()
-            .filter_map(|o| strats.get(&o.path).map(|s| (o, s)))
-            .for_each(|(o, s)| {
+        // If a cfg-only use stays qualified, keep the binding live on other targets too.
+        // Otherwise Clippy there can remove the import needed by the inactive branch.
+        let mut retained = BTreeSet::new();
+        let mut pending = Vec::new();
+        for o in eligible {
+            if let Some(s) = strats.get(&o.path) {
                 let text = if o.suffix.is_empty() {
                     s.repl()
                 } else {
                     format!("{}::{}", s.repl(), o.suffix)
                 };
-                // A module import can be shadowed at just this occurrence.
-                if o.locals.contains(&text) || o.block_imports.contains(s.ident()) {
-                    return;
+                // Don't make a fully qualified cfg branch depend on an import that
+                // can become unused elsewhere (std::fs::rename -> fs::rename).
+                if (o.cfg.is_empty() || !s.uses_existing_prefix())
+                    && !o.locals.contains(&text)
+                    && !o.block_imports.contains(s.ident())
+                    && src.get(o.span.0..o.span.1) != Some(text.as_str())
+                {
+                    pending.push((o, s, text));
+                    continue;
                 }
-                // Skip no-op rewrites: when the replacement equals the original
-                // source, the short name is already in scope at the call site
-                // (e.g. via a function-local `use` that `resolve` cannot see),
-                // so a module-level import would be dead.
-                if src.get(o.span.0..o.span.1) == Some(text.as_str()) {
-                    return;
-                }
-                if let Some(u) = s.use_stmt() {
-                    requirements.entry(u).or_default().insert(o.cfg.clone());
-                }
-                edits.push(Edit { range: o.span.0..o.span.1, text });
-            });
+            }
+            if !o.cfg.is_empty()
+                && let Some(id) = o.binding
+            {
+                retained.insert(id);
+            }
+        }
+
+        let mut requirements: BTreeMap<String, BTreeSet<Vec<String>>> = BTreeMap::new();
+        for (o, s, text) in pending {
+            if o.binding.is_some_and(|id| retained.contains(&id)) {
+                continue;
+            }
+            if let Some(u) = s.use_stmt() {
+                requirements.entry(u).or_default().insert(o.cfg.clone());
+            }
+            edits.push(Edit { range: o.span.0..o.span.1, text });
+        }
 
         let ind = &info.indent;
         let blocks: Vec<String> = requirements
